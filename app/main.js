@@ -53,19 +53,23 @@ const command = process.argv[2];
    console.log("Initialized git directory");
  }
 
- function hashobject(content,type,write){
-    const header=`${type}${content.length}\0`;
-    const store=Buffer.concat([Buffer.from(header),content]);
-    const hash=crypto.createHash("sha1").update(store).digest("hex");
+ function hashobject(content, type, write) {
+    const header = `${type} ${content.length}\0`;   
+    const store = Buffer.concat([Buffer.from(header), content]);
 
-    if(write){
-        const dir=path.join(process.cwd(),".git","objects",hash.slice(0,2));
-        const file=path.join(dir,hash.slice(2));
-        fs.mkdirSync(dir,{recursive:true});
-        fs.writeFileSync(file,store);
+    const hash = crypto.createHash("sha1").update(store).digest("hex");
+
+    if (write) {
+        const compressed = zlib.deflateSync(store);
+
+        const dir = path.join(process.cwd(), ".git", "objects", hash.slice(0, 2));
+        const file = path.join(dir, hash.slice(2));
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(file, compressed);
     }
+
     return hash;
- }
+}
 
 
  function readobject(hash) {
