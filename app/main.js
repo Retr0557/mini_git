@@ -1,5 +1,7 @@
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
+
 
 console.error("Logs from your program will appear here!");
 
@@ -9,9 +11,37 @@ const command = process.argv[2];
    case "init":
      createGitDirectory();
         break;
-   default:
-     throw new Error(`Unknown command ${command}`);
- }
+   
+
+    case "hash-object":
+        if(process.argv[3]!=='-w'){
+            console.error('Use format : hash-object -w <file>');
+        }
+        const filePath=process.argv[4];
+        const content=fs.readFileSync(filePath);
+        var hash=hashobject(content,"blob",true);
+        console.log(hash);
+        break;
+
+    case "cat-file":
+        if(process.argv[3]!=='-p'){
+            console.error('Usage: git cat-file -p hash');
+        }
+        let hash=process.argv[4];
+        var obj=readobject(hash);
+        if(obj.type==="blob"){
+            process.stdout.write(obj.content);
+        }
+        else{
+            console.log(obj);
+        }
+
+        break;
+
+
+    default:
+        throw new Error(`Unknown command ${command}`);
+}
 
   function createGitDirectory() {
     fs.mkdirSync(path.join(process.cwd(), ".git"), { recursive: true });
@@ -20,3 +50,33 @@ const command = process.argv[2];
     fs.writeFileSync(path.join(process.cwd(), ".git", "HEAD"), "ref: refs/heads/main\n");
    console.log("Initialized git directory");
  }
+
+ function hashobject(content,type,write){
+    const header=`${type}${content.length}\0`;
+    const store=Buffer.concat([Buffer.from(header),content]);
+    const hash=crypto.createHash("sha1").update(store).digest("hex");
+
+    if(write){
+        const dir=path.join(process.cwd(),".git","objects",hash.slice(0,2));
+        const file=path.join(dir,hash.slice(2));
+        fs.mkdirSync(dir,{recursive:true});
+        fs.writeFileSync(file,store);
+    }
+    return hash;
+ }
+
+
+ function readobject(hash){
+    const dir=path.join(process.cwd(),".git","objects",hash.slice(0,2));
+    const file=path.join(dir,hash.slice(2));
+    const raw=fs.readFileSync(file);
+    const nullIndex = raw.indexOf(0);
+
+    const header = raw.slice(0, nullIndex).toString();
+    const [type, sizeStr] = header.split(" ");
+    const content = raw.slice(nullIndex + 1);
+
+  return { type, size: parseInt(sizeStr), content };
+ }
+
+
