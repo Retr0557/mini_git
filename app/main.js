@@ -16,19 +16,20 @@ const command = process.argv[2];
     case "hash-object":
         if(process.argv[3]!=='-w'){
             console.error('Use format : hash-object -w <file>');
+
         }
         const filePath=process.argv[4];
         const content=fs.readFileSync(filePath);
-        var hash=hashobject(content,"blob",true);
-        console.log(hash);
+        var hashobj=hashobject(content,"blob",true);
+        console.log(hashobj);
         break;
 
     case "cat-file":
         if(process.argv[3]!=='-p'){
             console.error('Usage: git cat-file -p hash');
         }
-        let hash=process.argv[4];
-        var obj=readobject(hash);
+        let hashtoread=process.argv[4];
+        var obj=readobject(hashtoread);
         if(obj.type==="blob"){
             process.stdout.write(obj.content);
         }
