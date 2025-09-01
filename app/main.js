@@ -1,7 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-import zlib from "zlib";
+const zlib=require("zlib");
 
 
 console.error("Logs from your program will appear here!");
