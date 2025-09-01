@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+import zlib from "zlib";
 
 
 console.error("Logs from your program will appear here!");
@@ -67,17 +68,22 @@ const command = process.argv[2];
  }
 
 
- function readobject(hash){
-    const dir=path.join(process.cwd(),".git","objects",hash.slice(0,2));
-    const file=path.join(dir,hash.slice(2));
-    const raw=fs.readFileSync(file);
-    const nullIndex = raw.indexOf(0);
-
-    const header = raw.slice(0, nullIndex).toString();
+ function readobject(hash) {
+    const dir = path.join(process.cwd(), ".git", "objects", hash.slice(0, 2));
+    const file = path.join(dir, hash.slice(2));
+  
+    const compressed = fs.readFileSync(file);
+  
+    const decompressed = zlib.inflateSync(compressed);
+  
+    const nullIndex = decompressed.indexOf(0); 
+    const header = decompressed.slice(0, nullIndex).toString();
     const [type, sizeStr] = header.split(" ");
-    const content = raw.slice(nullIndex + 1);
-
-  return { type, size: parseInt(sizeStr), content };
- }
+    const size = parseInt(sizeStr, 10);
+  
+    const content = decompressed.slice(nullIndex + 1);
+  
+    return { type, size, content };
+  }
 
 
