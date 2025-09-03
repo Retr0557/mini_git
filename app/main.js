@@ -9,6 +9,7 @@ console.error("Logs from your program will appear here!");
 const command = process.argv[2];
 
  switch (command) {
+
    case "init":
      createGitDirectory();
         break;
@@ -37,10 +38,41 @@ const command = process.argv[2];
         else{
             console.log(obj);
         }
-
         break;
 
-
+        case "ls-tree":
+            let option = process.argv[3];
+            if (option !== '--name-only') {
+                console.error('Usage: git ls-tree --name-only <hash>');
+                process.exit(1);
+            }
+        
+            let tree_sha = process.argv[4];
+            var obj = readobject(tree_sha);
+        
+            if (obj.type !== 'tree') {
+                console.error('hash provided is not of a tree');
+                process.exit(1);
+            }
+        
+            let i = 0;
+            while (i < obj.content.length) {
+                let spaceIndex = obj.content.indexOf(0x20, i);
+                let mode = obj.content.slice(i, spaceIndex).toString();
+                i = spaceIndex + 1;
+        
+                let nullIndex = obj.content.indexOf(0x00, i);
+                let filename = obj.content.slice(i, nullIndex).toString();
+                i = nullIndex + 1;
+        
+                let shaBytes = obj.content.slice(i, i + 20);
+                let sha = shaBytes.toString("hex");
+                i += 20;
+        
+                console.log(filename); 
+            }
+            break;
+        
     default:
         throw new Error(`Unknown command ${command}`);
 }
