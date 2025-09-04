@@ -72,10 +72,17 @@ const command = process.argv[2];
                 console.log(filename); 
             }
             break;
+
+        case "write-tree":
+            const treeHash = writeTree(process.cwd());
+            console.log(treeHash);
+            break;
+            
         
     default:
         throw new Error(`Unknown command ${command}`);
 }
+
 
   function createGitDirectory() {
     fs.mkdirSync(path.join(process.cwd(), ".git"), { recursive: true });
@@ -84,6 +91,7 @@ const command = process.argv[2];
     fs.writeFileSync(path.join(process.cwd(), ".git", "HEAD"), "ref: refs/heads/main\n");
    console.log("Initialized git directory");
  }
+
 
  function hashobject(content, type, write) {
     const header = `${type} ${content.length}\0`;   
@@ -121,5 +129,45 @@ const command = process.argv[2];
   
     return { type, size, content };
   }
+
+  function writeTree(dirPath) {
+    let entries = [];
+
+    for (let entry of fs.readdirSync(dirPath)) {
+        if (entry === ".git") continue; 
+
+        const fullPath = path.join(dirPath, entry);
+        const stat = fs.statSync(fullPath);
+
+        if (stat.isDirectory()) {
+            const treeHash = writeTree(fullPath);
+            entries.push({
+                mode: "40000",
+                name: entry,
+                hash: treeHash
+            });
+        } else {
+            const content = fs.readFileSync(fullPath);
+            const blobHash = hashobject(content, "blob", true);
+
+            entries.push({
+                mode: "100644",
+                name: entry,
+                hash: blobHash
+            });
+        }
+    }
+
+    let treeContent = Buffer.alloc(0);
+    for (let e of entries) {
+        const entryHeader = Buffer.from(`${e.mode} ${e.name}\0`);
+        const shaBytes = Buffer.from(e.hash, "hex");
+        treeContent = Buffer.concat([treeContent, entryHeader, shaBytes]);
+    }
+
+    const treeHash = hashobject(treeContent, "tree", true);
+    return treeHash;
+}
+
 
 
