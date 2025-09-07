@@ -78,6 +78,51 @@ const command = process.argv[2];
             console.log(treeHash);
             break;
             
+
+        case "commit-tree": {
+            const treeSha = process.argv[3];
+            let parentSha = null;
+            let message = null;
+    
+            for (let i = 4; i < process.argv.length; i++) {
+                if (process.argv[i] === "-p") {
+                    parentSha = process.argv[i + 1];
+                    i++;
+                } else if (process.argv[i] === "-m") {
+                    message = process.argv[i + 1];
+                    i++;
+                }
+            }
+    
+            if (!message) {
+                console.error("Usage: git commit-tree <tree_sha> [-p <parent_sha>] -m <message>");
+                process.exit(1);
+            }
+    
+            const name = "Your Name";  // you can make configurable later
+            const email = "you@example.com";
+            const timestamp = Math.floor(Date.now() / 1000);
+            const timezoneOffset = new Date().getTimezoneOffset();
+            const sign = timezoneOffset > 0 ? "-" : "+";
+            const tzHours = String(Math.floor(Math.abs(timezoneOffset) / 60)).padStart(2, "0");
+            const tzMinutes = String(Math.abs(timezoneOffset) % 60).padStart(2, "0");
+            const timezone = `${sign}${tzHours}${tzMinutes}`;
+    
+            let commitContent = "";
+            commitContent += `tree ${treeSha}\n`;
+            if (parentSha) {
+                commitContent += `parent ${parentSha}\n`;
+            }
+            commitContent += `author ${name} <${email}> ${timestamp} ${timezone}\n`;
+            commitContent += `committer ${name} <${email}> ${timestamp} ${timezone}\n\n`;
+            commitContent += `${message}\n`;
+    
+            const commitHash = hashobject(Buffer.from(commitContent), "commit", true);
+            console.log(commitHash);
+            break;
+        }
+        
+            
         
     default:
         throw new Error(`Unknown command ${command}`);
