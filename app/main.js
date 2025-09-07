@@ -349,77 +349,145 @@ function httpRequestBuffer(httpMod, opts, bodyBuffer) {
 }
 
 function parsePackAndWriteObjects(packBuf) {
-  let cursor = 0;
-  if (packBuf.slice(0, 4).toString() !== "PACK") {
-    throw new Error("invalid pack: missing PACK header");
+    const magic = packBuf.slice(0, 4).toString();
+    if (magic !== "PACK") throw new Error("Invalid PACK header");
+  
+    const version = packBuf.readUInt32BE(4);
+    const numObjects = packBuf.readUInt32BE(8);
+    console.log(`PACK version ${version} with ${numObjects} objects`);
+  
+    let offset = 12; // start after header
+  
+    // Cache of inflated/reconstructed objects
+    const objects = {};
+  
+    for (let objIndex = 0; objIndex < numObjects; objIndex++) {
+      const startOffset = offset;
+  
+      // Parse type + size
+      let c = packBuf[offset++];
+      let type = (c >> 4) & 7;
+      let size = c & 0x0f;
+      let shift = 4;
+      while (c & 0x80) {
+        c = packBuf[offset++];
+        size |= (c & 0x7f) << shift;
+        shift += 7;
+      }
+  
+      let baseOffset = null;
+      let baseSha = null;
+  
+      if (type === 6) { // OFS_DELTA
+        let b = packBuf[offset++];
+        baseOffset = b & 0x7f;
+        while (b & 0x80) {
+          b = packBuf[offset++];
+          baseOffset = ((baseOffset + 1) << 7) | (b & 0x7f);
+        }
+        baseOffset = startOffset - baseOffset; // absolute offset
+      } else if (type === 7) { // REF_DELTA
+        baseSha = packBuf.slice(offset, offset + 20).toString("hex");
+        offset += 20;
+      }
+  
+      // Inflate object data
+      const inflater = zlib.createInflate();
+      inflater.write(packBuf.slice(offset));
+      inflater.end();
+      const chunks = [];
+      inflater.on("data", chunk => chunks.push(chunk));
+  
+      let done = false, inflated;
+      inflater.on("end", () => {
+        inflated = Buffer.concat(chunks);
+        done = true;
+      });
+  
+      while (!done) require("deasync").runLoopOnce(); // block until zlib finishes
+  
+      // Figure out how many bytes zlib consumed
+      const consumed = inflater.bytesRead || (packBuf.length - offset - 20);
+      offset += consumed;
+  
+      // Reconstruct object content
+      let content;
+      let finalType;
+  
+      if (type === 1) { finalType = "commit"; content = inflated; }
+      else if (type === 2) { finalType = "tree"; content = inflated; }
+      else if (type === 3) { finalType = "blob"; content = inflated; }
+      else if (type === 4) { finalType = "tag"; content = inflated; }
+      else if (type === 6 || type === 7) {
+        // Delta: find base
+        let baseContent, baseType;
+        if (type === 6) {
+          if (!objects[baseOffset]) throw new Error("Missing base for ofs-delta");
+          ({ type: baseType, content: baseContent } = objects[baseOffset]);
+        } else {
+          const found = Object.values(objects).find(o => o.sha === baseSha);
+          if (!found) throw new Error("Missing base for ref-delta");
+          ({ type: baseType, content: baseContent } = found);
+        }
+  
+        content = applyDelta(baseContent, inflated);
+        finalType = baseType;
+      } else {
+        throw new Error("Unknown object type " + type);
+      }
+  
+      const sha = hashobject(content, finalType, true);
+      objects[startOffset] = { type: finalType, content, sha };
+      console.log(`Wrote object ${sha} (${finalType})`);
+    }
+  
+    // trailing checksum is ignored for now
   }
-  cursor += 4;
-  const version = packBuf.readUInt32BE(cursor);
-  cursor += 4;
-  const count = packBuf.readUInt32BE(cursor);
-  cursor += 4;
-  console.log(`PACK version ${version} with ${count} objects`);
-
-  for (let i = 0; i < count; i++) {
-    const headerRes = readPackObjectHeader(packBuf, cursor);
-    const { type, size, headerLen } = headerRes;
-    cursor += headerLen;
-
-    const objStart = cursor;
-
-    let found = false;
-    let objEnd = objStart + 1;
-    let inflated = null;
-    while (objEnd <= packBuf.length) {
-      try {
-        const slice = packBuf.slice(objStart, objEnd);
-        inflated = zlib.inflateSync(slice);
-        found = true;
-        break;
-      } catch (e) {
-        objEnd++;
-        continue;
+  
+  // Delta application
+  function applyDelta(base, delta) {
+    let i = 0;
+  
+    function readVarInt() {
+      let shift = 0, result = 0;
+      while (true) {
+        let b = delta[i++];
+        result |= (b & 0x7f) << shift;
+        if ((b & 0x80) === 0) break;
+        shift += 7;
+      }
+      return result;
+    }
+  
+    const baseSize = readVarInt();
+    const resultSize = readVarInt();
+  
+    let out = Buffer.alloc(0);
+  
+    while (i < delta.length) {
+      const opcode = delta[i++];
+      if (opcode & 0x80) {
+        let offset = 0, size = 0;
+        if (opcode & 0x01) offset |= delta[i++] ;
+        if (opcode & 0x02) offset |= delta[i++] << 8;
+        if (opcode & 0x04) offset |= delta[i++] << 16;
+        if (opcode & 0x08) offset |= delta[i++] << 24;
+        if (opcode & 0x10) size |= delta[i++] ;
+        if (opcode & 0x20) size |= delta[i++] << 8;
+        if (opcode & 0x40) size |= delta[i++] << 16;
+        if (size === 0) size = 0x10000;
+        out = Buffer.concat([out, base.slice(offset, offset + size)]);
+      } else if (opcode !== 0) {
+        out = Buffer.concat([out, delta.slice(i, i + opcode)]);
+        i += opcode;
+      } else {
+        throw new Error("Invalid delta opcode 0");
       }
     }
-
-    if (!found) {
-      throw new Error(`Failed to inflate object #${i} starting at ${objStart}`);
-    }
-
-    cursor = objEnd;
-
-    if (type === 6 || type === 7) {
-      console.error(
-        `Encountered deltified object (type ${type}) — skipping (not implemented).`
-      );
-      continue;
-    }
-
-    const typeName = packTypeToName(type);
-    if (!typeName) {
-      console.error("Unknown object type:", type);
-      continue;
-    }
-
-    if (inflated.length !== size) {
-      console.warn(
-        `Warning: inflated size ${inflated.length} != header size ${size} for object ${i}`
-      );
-    }
-
-    const header = Buffer.from(`${typeName} ${inflated.length}\0`, "utf8");
-    const store = Buffer.concat([header, inflated]);
-
-    const sha = crypto.createHash("sha1").update(store).digest("hex");
-    const compressed = zlib.deflateSync(store);
-    const dir = path.join(process.cwd(), ".git", "objects", sha.slice(0, 2));
-    const file = path.join(dir, sha.slice(2));
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, compressed);
-    console.log(`Wrote object ${sha} (${typeName})`);
+  
+    return out;
   }
-}
-
+  
 function readPackObjectHeader(buf, start) {
   let c = buf[start];
   let size = c & 0x0f;
