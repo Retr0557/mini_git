@@ -248,30 +248,37 @@ async function cloneSmartHttp(remoteUrl, targetDir) {
     const parsed = url.parse(remoteUrl);
     const client = parsed.protocol === "https:" ? https : http;
   
-    // Step 1: Request info/refs from remote
     const refsUrl = `${remoteUrl}/info/refs?service=git-upload-pack`;
   
-    const refsData = await new Promise((resolve, reject) => {
+    // fetch raw buffer (not utf8 string)
+    const data = await new Promise((resolve, reject) => {
       client.get(refsUrl, (res) => {
-        if (res.statusCode !== 200) {
-          return reject(new Error(`Failed to fetch refs: ${res.statusCode}`));
-        }
-        let data = [];
-        res.on("data", (chunk) => data.push(chunk));
-        res.on("end", () => resolve(Buffer.concat(data).toString("utf8")));
+        if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve(Buffer.concat(chunks)));
       }).on("error", reject);
     });
   
-    // Step 2: Parse pkt-lines (skip the first "service" line)
-    const lines = refsData.split("\n").filter((l) => l.trim() !== "");
+    // parse pkt-lines
+    const lines = [];
+    let i = 0;
+    while (i + 4 <= data.length) {
+      const lenHex = data.slice(i, i + 4).toString("utf8");
+      const len = parseInt(lenHex, 16);
+      i += 4;
+      if (len === 0) break; // flush
+      const payload = data.slice(i, i + (len - 4));
+      lines.push(payload.toString("utf8"));
+      i += (len - 4);
+    }
+  
+    // extract refs
     const refs = {};
     for (let line of lines) {
       if (line.includes("refs/heads/")) {
-        // pkt-lines look like: "003f<sha>\trefs/heads/main"
-        let parts = line.replace(/^....../, "").trim().split("\t");
-        if (parts.length === 2) {
-          refs[parts[1]] = parts[0];
-        }
+        const [sha, ref] = line.trim().split("\t");
+        refs[ref] = sha.split(" ")[0]; // drop capabilities after SHA
       }
     }
   
@@ -279,7 +286,7 @@ async function cloneSmartHttp(remoteUrl, targetDir) {
       throw new Error("No refs discovered from server");
     }
   
-    // Step 3: Pick default branch (prefer main, then master, else first)
+    // pick branch (prefer main, then master, else first)
     let branch = refs["refs/heads/main"]
       ? "main"
       : refs["refs/heads/master"]
@@ -288,12 +295,11 @@ async function cloneSmartHttp(remoteUrl, targetDir) {
   
     const sha = refs[`refs/heads/${branch}`];
   
-    // Step 4: Create .git directory structure
+    // setup .git dir
     fs.mkdirSync(path.join(targetDir, ".git", "objects"), { recursive: true });
     fs.mkdirSync(path.join(targetDir, ".git", "refs", "heads"), { recursive: true });
   
     fs.writeFileSync(path.join(targetDir, ".git", "HEAD"), `ref: refs/heads/${branch}\n`);
     fs.writeFileSync(path.join(targetDir, ".git", "refs", "heads", branch), `${sha}\n`);
-  
-    console.log(`Cloned ${remoteUrl} into ${targetDir}`);
   }
+  
