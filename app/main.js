@@ -5,6 +5,8 @@ const zlib=require("zlib");
 const https = require("https");
 const http = require("http");
 const { execSync } = require("child_process");
+const url = require("url");
+
 
 
 console.error("Logs from your program will appear here!");
@@ -241,101 +243,35 @@ const command = process.argv[2];
 
 
 // Utility: encode a pkt-line (string or Buffer)
-function pktLine(bufOrStr) {
-  const payload = Buffer.isBuffer(bufOrStr) ? bufOrStr : Buffer.from(String(bufOrStr));
-  const len = 4 + payload.length;
-  const hex = len.toString(16).padStart(4, "0");
-  return Buffer.concat([Buffer.from(hex, "utf8"), payload]);
-}
-function pktFlush() { return Buffer.from("0000", "utf8"); }
-
-// minimal pkt-line parse: returns array of Buffer (payloads), stops on flush
-function parsePktLines(buffer) {
-  let i = 0;
-  const out = [];
-  while (i + 4 <= buffer.length) {
-    const lenHex = buffer.slice(i, i + 4).toString("utf8");
-    const len = parseInt(lenHex, 16);
-    i += 4;
-    if (len === 0) { // flush
-      out.push(null);
-      continue;
-    }
-    if (len < 4 || i + (len - 4) > buffer.length) break; // truncated
-    const payload = buffer.slice(i, i + (len - 4));
-    out.push(payload);
-    i += (len - 4);
-  }
-  return out;
-}
-
-// Finds the index of the first occurrence of "PACK" (packfile header) in buf
-function findPackStart(buf) {
-  const needle = Buffer.from("PACK");
-  return buf.indexOf(needle);
-}
-
-// Do an HTTP(S) request and return Promise<Buffer>
-function httpRequestBuffer(urlObj, method = "GET", headers = {}, bodyBuffer = null) {
-  return new Promise((resolve, reject) => {
-    const client = urlObj.protocol === "https:" ? https : http;
-    const opts = {
-      method,
-      hostname: urlObj.hostname,
-      port: urlObj.port,
-      path: urlObj.path,
-      headers
-    };
-    const req = client.request(opts, (res) => {
-      const chunks = [];
-      res.on("data", (c) => chunks.push(c));
-      res.on("end", () => resolve(Buffer.concat(chunks)));
-    });
-    req.on("error", reject);
-    if (bodyBuffer) req.write(bodyBuffer);
-    req.end();
-  });
-}
 
 async function cloneSmartHttp(remoteUrl, targetDir) {
-    // ensure target dir
-    fs.mkdirSync(targetDir, { recursive: true });
-    const gitDir = path.join(targetDir, ".git");
-    fs.mkdirSync(gitDir, { recursive: true });
+    const parsed = url.parse(remoteUrl);
+    const client = parsed.protocol === "https:" ? https : http;
   
-    const url = new URL(remoteUrl);
-    // 1) info/refs discovery
-    const infoPath = `${url.pathname.replace(/\/$/, "")}/info/refs?service=git-upload-pack`;
-    const infoUrl = new URL(remoteUrl);
-    infoUrl.pathname = infoPath;
-    const infoBuf = await httpRequestBuffer(infoUrl, "GET", {
-      "Accept": "*/*"
+    // Step 1: Request info/refs from remote
+    const refsUrl = `${remoteUrl}/info/refs?service=git-upload-pack`;
+  
+    const refsData = await new Promise((resolve, reject) => {
+      client.get(refsUrl, (res) => {
+        if (res.statusCode !== 200) {
+          return reject(new Error(`Failed to fetch refs: ${res.statusCode}`));
+        }
+        let data = [];
+        res.on("data", (chunk) => data.push(chunk));
+        res.on("end", () => resolve(Buffer.concat(data).toString("utf8")));
+      }).on("error", reject);
     });
   
-    // try smart HTTP (pkt-line) first
+    // Step 2: Parse pkt-lines (skip the first "service" line)
+    const lines = refsData.split("\n").filter((l) => l.trim() !== "");
     const refs = {};
-    const pktLines = parsePktLines(infoBuf);
-  
-    for (let p of pktLines) {
-      if (!p) continue;
-      const s = p.toString("utf8").trim();
-      if (!s || s.startsWith("#")) continue;
-      const sp = s.indexOf(" ");
-      if (sp === -1) continue;
-      const sha = s.slice(0, sp);
-      let refAndCaps = s.slice(sp + 1);
-      const nulIndex = refAndCaps.indexOf("\0");
-      const ref = nulIndex === -1 ? refAndCaps : refAndCaps.slice(0, nulIndex);
-      refs[ref] = sha;
-    }
-  
-    // fallback: dumb HTTP protocol (plain text refs)
-    if (Object.keys(refs).length === 0) {
-      const text = infoBuf.toString("utf8").trim();
-      for (let line of text.split("\n")) {
-        if (!line) continue;
-        const [sha, ref] = line.split("\t");
-        if (sha && ref) refs[ref.trim()] = sha.trim();
+    for (let line of lines) {
+      if (line.includes("refs/heads/")) {
+        // pkt-lines look like: "003f<sha>\trefs/heads/main"
+        let parts = line.replace(/^....../, "").trim().split("\t");
+        if (parts.length === 2) {
+          refs[parts[1]] = parts[0];
+        }
       }
     }
   
@@ -343,78 +279,21 @@ async function cloneSmartHttp(remoteUrl, targetDir) {
       throw new Error("No refs discovered from server");
     }
   
-    // pick default HEAD
-    const headRef =
-      Object.keys(refs).find(r => r === "HEAD" || r === "refs/heads/main" || r === "refs/heads/master") ||
-      Object.keys(refs)[0];
+    // Step 3: Pick default branch (prefer main, then master, else first)
+    let branch = refs["refs/heads/main"]
+      ? "main"
+      : refs["refs/heads/master"]
+      ? "master"
+      : Object.keys(refs)[0].split("/").pop();
   
-    // 2) Build upload-pack request
-    const wantLines = [];
-    for (const [ref, sha] of Object.entries(refs)) {
-      wantLines.push(`want ${sha}\n`);
-    }
-    const bodyParts = [];
-    for (const wl of wantLines) bodyParts.push(pktLine(wl));
-    bodyParts.push(pktFlush());
-    bodyParts.push(pktLine("done\n"));
-    const requestBody = Buffer.concat(bodyParts);
+    const sha = refs[`refs/heads/${branch}`];
   
-    const postUrl = new URL(remoteUrl);
-    postUrl.pathname = `${url.pathname.replace(/\/$/, "")}/git-upload-pack`;
+    // Step 4: Create .git directory structure
+    fs.mkdirSync(path.join(targetDir, ".git", "objects"), { recursive: true });
+    fs.mkdirSync(path.join(targetDir, ".git", "refs", "heads"), { recursive: true });
   
-    const postHeaders = {
-      "Content-Type": "application/x-git-upload-pack-request",
-      "Accept": "application/x-git-upload-pack-result"
-    };
+    fs.writeFileSync(path.join(targetDir, ".git", "HEAD"), `ref: refs/heads/${branch}\n`);
+    fs.writeFileSync(path.join(targetDir, ".git", "refs", "heads", branch), `${sha}\n`);
   
-    const respBuf = await httpRequestBuffer(postUrl, "POST", postHeaders, requestBody);
-  
-    // find PACK start
-    const packStart = findPackStart(respBuf);
-    if (packStart === -1) {
-      throw new Error("No PACK found in server response");
-    }
-    const packBuf = respBuf.slice(packStart);
-  
-    // write pack to disk
-    const packsDir = path.join(gitDir, "objects", "pack");
-    fs.mkdirSync(packsDir, { recursive: true });
-    const packHash = crypto.createHash("sha1").update(packBuf).digest("hex");
-    const packFileName = `pack-${packHash}.pack`;
-    const packFilePath = path.join(packsDir, packFileName);
-    fs.writeFileSync(packFilePath, packBuf);
-  
-    // index pack
-    try {
-      execSync(`git index-pack -v ${packFilePath}`, { stdio: "inherit" });
-    } catch (err) {
-      throw new Error("git index-pack failed: " + err.message);
-    }
-  
-    // write refs
-    for (const [ref, sha] of Object.entries(refs)) {
-      if (!ref.startsWith("refs/heads/")) continue;
-      const branch = ref.slice("refs/heads/".length);
-      const rpath = path.join(gitDir, "refs", "heads", branch);
-      fs.mkdirSync(path.dirname(rpath), { recursive: true });
-      fs.writeFileSync(rpath, sha + "\n");
-    }
-  
-    // set HEAD
-    let defaultBranch =
-      "refs/heads/" +
-      (Object.keys(refs).find(r => r === "refs/heads/main")
-        ? "main"
-        : Object.keys(refs).find(r => r.startsWith("refs/heads/"))?.slice("refs/heads/".length) || "master");
-    fs.writeFileSync(path.join(gitDir, "HEAD"), `ref: ${defaultBranch}\n`);
-  
-    // checkout
-    try {
-      execSync(`git --git-dir=${gitDir} --work-tree=${targetDir} checkout -f`, { stdio: "inherit" });
-    } catch (err) {
-      console.error("Warning: checkout failed, run manually: git --git-dir=.git --work-tree=. checkout -f");
-    }
-  
-    console.log(`Cloned ${remoteUrl} -> ${targetDir}`);
+    console.log(`Cloned ${remoteUrl} into ${targetDir}`);
   }
-  
