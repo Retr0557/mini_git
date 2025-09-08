@@ -297,115 +297,124 @@ function httpRequestBuffer(urlObj, method = "GET", headers = {}, bodyBuffer = nu
   });
 }
 
-// main clone implementation
 async function cloneSmartHttp(remoteUrl, targetDir) {
-  // ensure target dir
-  fs.mkdirSync(targetDir, { recursive: true });
-  const gitDir = path.join(targetDir, ".git");
-  fs.mkdirSync(gitDir, { recursive: true });
-
-  const url = new URL(remoteUrl);
-  // 1) info/refs discovery
-  const infoPath = `${url.pathname.replace(/\/$/, "")}/info/refs?service=git-upload-pack`;
-  const infoUrl = new URL(remoteUrl);
-  infoUrl.pathname = infoPath;
-  const infoBuf = await httpRequestBuffer(infoUrl, "GET", {
-    "Accept": "*/*"
-  });
-
-  const pktLines = parsePktLines(infoBuf);
-  const refs = {};
-  for (let p of pktLines) {
-    if (!p) continue;
-    const s = p.toString("utf8").trim();
-    if (!s || s.startsWith("#")) continue;
-    const sp = s.indexOf(" ");
-    if (sp === -1) continue;
-    const sha = s.slice(0, sp);
-    let refAndCaps = s.slice(sp + 1);
-    const nulIndex = refAndCaps.indexOf("\0");
-    const ref = nulIndex === -1 ? refAndCaps : refAndCaps.slice(0, nulIndex);
-    refs[ref] = sha;
-  }
-
-  if (Object.keys(refs).length === 0) {
-    throw new Error("No refs discovered from server");
-  }
-
-  const headRef = Object.keys(refs).find(r => r === "HEAD" || r === "refs/heads/main" || r === "refs/heads/master") || Object.keys(refs)[0];
-
-  const wantLines = [];
-  for (const [ref, sha] of Object.entries(refs)) {
-    wantLines.push(`want ${sha}\n`);
-  }
-  const bodyParts = [];
-  for (const wl of wantLines) bodyParts.push(pktLine(wl));
-  bodyParts.push(pktFlush());
-  bodyParts.push(pktLine("done\n"));
-  const requestBody = Buffer.concat(bodyParts);
-
-  const postUrl = new URL(remoteUrl);
-  postUrl.pathname = `${url.pathname.replace(/\/$/, "")}/git-upload-pack`;
-
-  const postHeaders = {
-    "Content-Type": "application/x-git-upload-pack-request",
-    "Accept": "application/x-git-upload-pack-result"
-  };
-
-  const respBuf = await httpRequestBuffer(postUrl, "POST", postHeaders, requestBody);
-
-  const packStart = findPackStart(respBuf);
-  if (packStart === -1) {
-    throw new Error("No PACK found in server response (server may have sent only pkt-lines or an error)");
-  }
-
-  const packBuf = respBuf.slice(packStart);
-
-  const packsDir = path.join(gitDir, "objects", "pack");
-  fs.mkdirSync(packsDir, { recursive: true });
-  const packHash = crypto.createHash("sha1").update(packBuf).digest("hex");
-  const packFileName = `pack-${packHash}.pack`;
-  const packFilePath = path.join(packsDir, packFileName);
-  fs.writeFileSync(packFilePath, packBuf);
-
-  // 3) run git index-pack to generate .idx
-  try {
-    // create .idx alongside the pack file using git index-pack
-    // IMPORTANT: This requires 'git' binary in PATH.
-    execSync(`git index-pack --stdin -o ${packFilePath}.idx ${packFilePath}`, { stdio: "inherit" });
-  } catch (err) {
-    // fallback: try simple index-pack without stdin
+    // ensure target dir
+    fs.mkdirSync(targetDir, { recursive: true });
+    const gitDir = path.join(targetDir, ".git");
+    fs.mkdirSync(gitDir, { recursive: true });
+  
+    const url = new URL(remoteUrl);
+    // 1) info/refs discovery
+    const infoPath = `${url.pathname.replace(/\/$/, "")}/info/refs?service=git-upload-pack`;
+    const infoUrl = new URL(remoteUrl);
+    infoUrl.pathname = infoPath;
+    const infoBuf = await httpRequestBuffer(infoUrl, "GET", {
+      "Accept": "*/*"
+    });
+  
+    // try smart HTTP (pkt-line) first
+    const refs = {};
+    const pktLines = parsePktLines(infoBuf);
+  
+    for (let p of pktLines) {
+      if (!p) continue;
+      const s = p.toString("utf8").trim();
+      if (!s || s.startsWith("#")) continue;
+      const sp = s.indexOf(" ");
+      if (sp === -1) continue;
+      const sha = s.slice(0, sp);
+      let refAndCaps = s.slice(sp + 1);
+      const nulIndex = refAndCaps.indexOf("\0");
+      const ref = nulIndex === -1 ? refAndCaps : refAndCaps.slice(0, nulIndex);
+      refs[ref] = sha;
+    }
+  
+    // fallback: dumb HTTP protocol (plain text refs)
+    if (Object.keys(refs).length === 0) {
+      const text = infoBuf.toString("utf8").trim();
+      for (let line of text.split("\n")) {
+        if (!line) continue;
+        const [sha, ref] = line.split("\t");
+        if (sha && ref) refs[ref.trim()] = sha.trim();
+      }
+    }
+  
+    if (Object.keys(refs).length === 0) {
+      throw new Error("No refs discovered from server");
+    }
+  
+    // pick default HEAD
+    const headRef =
+      Object.keys(refs).find(r => r === "HEAD" || r === "refs/heads/main" || r === "refs/heads/master") ||
+      Object.keys(refs)[0];
+  
+    // 2) Build upload-pack request
+    const wantLines = [];
+    for (const [ref, sha] of Object.entries(refs)) {
+      wantLines.push(`want ${sha}\n`);
+    }
+    const bodyParts = [];
+    for (const wl of wantLines) bodyParts.push(pktLine(wl));
+    bodyParts.push(pktFlush());
+    bodyParts.push(pktLine("done\n"));
+    const requestBody = Buffer.concat(bodyParts);
+  
+    const postUrl = new URL(remoteUrl);
+    postUrl.pathname = `${url.pathname.replace(/\/$/, "")}/git-upload-pack`;
+  
+    const postHeaders = {
+      "Content-Type": "application/x-git-upload-pack-request",
+      "Accept": "application/x-git-upload-pack-result"
+    };
+  
+    const respBuf = await httpRequestBuffer(postUrl, "POST", postHeaders, requestBody);
+  
+    // find PACK start
+    const packStart = findPackStart(respBuf);
+    if (packStart === -1) {
+      throw new Error("No PACK found in server response");
+    }
+    const packBuf = respBuf.slice(packStart);
+  
+    // write pack to disk
+    const packsDir = path.join(gitDir, "objects", "pack");
+    fs.mkdirSync(packsDir, { recursive: true });
+    const packHash = crypto.createHash("sha1").update(packBuf).digest("hex");
+    const packFileName = `pack-${packHash}.pack`;
+    const packFilePath = path.join(packsDir, packFileName);
+    fs.writeFileSync(packFilePath, packBuf);
+  
+    // index pack
     try {
       execSync(`git index-pack -v ${packFilePath}`, { stdio: "inherit" });
-    } catch (err2) {
-      throw new Error("git index-pack failed. Ensure git is installed and in PATH. Errors:\n" + err.message + "\n" + (err2 ? err2.message : ""));
+    } catch (err) {
+      throw new Error("git index-pack failed: " + err.message);
     }
+  
+    // write refs
+    for (const [ref, sha] of Object.entries(refs)) {
+      if (!ref.startsWith("refs/heads/")) continue;
+      const branch = ref.slice("refs/heads/".length);
+      const rpath = path.join(gitDir, "refs", "heads", branch);
+      fs.mkdirSync(path.dirname(rpath), { recursive: true });
+      fs.writeFileSync(rpath, sha + "\n");
+    }
+  
+    // set HEAD
+    let defaultBranch =
+      "refs/heads/" +
+      (Object.keys(refs).find(r => r === "refs/heads/main")
+        ? "main"
+        : Object.keys(refs).find(r => r.startsWith("refs/heads/"))?.slice("refs/heads/".length) || "master");
+    fs.writeFileSync(path.join(gitDir, "HEAD"), `ref: ${defaultBranch}\n`);
+  
+    // checkout
+    try {
+      execSync(`git --git-dir=${gitDir} --work-tree=${targetDir} checkout -f`, { stdio: "inherit" });
+    } catch (err) {
+      console.error("Warning: checkout failed, run manually: git --git-dir=.git --work-tree=. checkout -f");
+    }
+  
+    console.log(`Cloned ${remoteUrl} -> ${targetDir}`);
   }
-
-  // 4) write refs into .git/refs/heads
-  for (const [ref, sha] of Object.entries(refs)) {
-    if (!ref.startsWith("refs/heads/")) continue;
-    const branch = ref.slice("refs/heads/".length);
-    const rpath = path.join(gitDir, "refs", "heads", branch);
-    fs.mkdirSync(path.dirname(rpath), { recursive: true });
-    fs.writeFileSync(rpath, sha + "\n");
-  }
-
-  // set HEAD to point to detected branch (if HEAD was advertised as a ref, write it; else point to first branch)
-  let defaultBranch = "refs/heads/" + (Object.keys(refs).find(r => r === "refs/heads/main") ? "main" : Object.keys(refs).find(r => r.startsWith("refs/heads/"))?.slice("refs/heads/".length) || "master");
-  if (!defaultBranch) defaultBranch = "refs/heads/master";
-  fs.writeFileSync(path.join(gitDir, "HEAD"), `ref: ${defaultBranch}\n`);
-
-  // 5) run a checkout to populate working tree (uses git)
-  try {
-    execSync(`git --git-dir=${gitDir} --work-tree=${targetDir} checkout -f`, { stdio: "inherit" });
-  } catch (err) {
-    // Non-fatal: user can run checkout manually
-    console.error("Warning: git checkout failed — working tree may not be populated. Run `git --git-dir=.git --work-tree=. checkout -f` inside target dir.", err.message);
-  }
-
-  console.log(`Cloned ${remoteUrl} -> ${targetDir}`);
-}
-
-
-
+  
