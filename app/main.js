@@ -250,7 +250,7 @@ async function cloneSmartHttp(remoteUrl, targetDir) {
   
     const refsUrl = `${remoteUrl}/info/refs?service=git-upload-pack`;
   
-    // fetch raw buffer (not utf8 string)
+    // fetch raw buffer
     const data = await new Promise((resolve, reject) => {
       client.get(refsUrl, (res) => {
         if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
@@ -277,8 +277,12 @@ async function cloneSmartHttp(remoteUrl, targetDir) {
     const refs = {};
     for (let line of lines) {
       if (line.includes("refs/heads/")) {
-        const [sha, ref] = line.trim().split("\t");
-        refs[ref] = sha.split(" ")[0]; // drop capabilities after SHA
+        const [shaRaw, ref] = line.trim().split("\t");
+        if (ref) {
+          // strip capabilities after NUL or space
+          const sha = shaRaw.split("\0")[0].split(" ")[0];
+          refs[ref] = sha;
+        }
       }
     }
   
@@ -301,5 +305,8 @@ async function cloneSmartHttp(remoteUrl, targetDir) {
   
     fs.writeFileSync(path.join(targetDir, ".git", "HEAD"), `ref: refs/heads/${branch}\n`);
     fs.writeFileSync(path.join(targetDir, ".git", "refs", "heads", branch), `${sha}\n`);
+  
+    // success
+    process.exit(0);
   }
   
