@@ -133,6 +133,9 @@ const command = process.argv[2];
 
 
         case "clone": {
+            const https = require("https");
+            const { URL } = require("url");
+          
             (async () => {
               const repoUrl = process.argv[3];
               const targetDir = process.argv[4];
@@ -140,6 +143,7 @@ const command = process.argv[2];
               fs.mkdirSync(targetDir, { recursive: true });
               process.chdir(targetDir);
           
+              // Init git directory
               fs.mkdirSync(".git/objects", { recursive: true });
               fs.mkdirSync(".git/refs/heads", { recursive: true });
               fs.writeFileSync(".git/HEAD", "ref: refs/heads/main\n");
@@ -162,7 +166,7 @@ const command = process.argv[2];
                   refs[ref] = sha;
                 }
               }
-              if (Object.keys(refs).length === 0) {
+              if (!Object.keys(refs).length) {
                 console.log("No refs found in discovery response");
                 return;
               }
@@ -198,7 +202,7 @@ const command = process.argv[2];
                 req.end();
               });
           
-              // 4️⃣ Extract channel 2 (packfile) from side-band
+              // 4️⃣ Extract channel 2 (packfile)
               let offset = 0;
               const chunks = [];
               while (offset < packBuf.length) {
@@ -229,7 +233,7 @@ const command = process.argv[2];
                   shift += 7;
                 }
           
-                const infl = zlib.inflateSync(pack.slice(pOffset)); // Stage6 minimal: assume no deltas
+                const infl = zlib.inflateSync(pack.slice(pOffset)); // Stage6: assume no delta
                 pOffset += infl.length;
           
                 let typeName;
@@ -237,7 +241,7 @@ const command = process.argv[2];
                 else if (type === 2) typeName = "tree";
                 else if (type === 3) typeName = "blob";
                 else if (type === 4) typeName = "tag";
-                else continue; // skip deltas
+                else continue; // skip REF_DELTA/OFS_DELTA
           
                 const header = `${typeName} ${infl.length}\0`;
                 const objContent = Buffer.concat([Buffer.from(header), infl]);
@@ -249,8 +253,9 @@ const command = process.argv[2];
                 fs.writeFileSync(file, zlib.deflateSync(objContent));
               }
           
-              // 6️⃣ Write main ref
+              // 6️⃣ Write main branch ref
               fs.writeFileSync(".git/refs/heads/main", headRef + "\n");
+          
             })().catch((err) => {
               console.error("Clone error:", err);
               process.exit(1);
@@ -258,6 +263,7 @@ const command = process.argv[2];
           
             break;
           }
+          
           
           
           
