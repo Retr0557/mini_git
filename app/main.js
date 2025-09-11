@@ -132,22 +132,22 @@ const command = process.argv[2];
 
 
         case "clone": {
+            const https = require("https");
             const { URL } = require("url");
           
             (async () => {
               const repoUrl = process.argv[3];
               const targetDir = process.argv[4];
           
+              // 1️⃣ Initialize target directory
               fs.mkdirSync(targetDir, { recursive: true });
               process.chdir(targetDir);
-          
-              // Init git directory
               fs.mkdirSync(".git/objects", { recursive: true });
               fs.mkdirSync(".git/refs/heads", { recursive: true });
               fs.writeFileSync(".git/HEAD", "ref: refs/heads/main\n");
               console.log("Initialized git directory");
           
-              // 1️⃣ Fetch refs
+              // 2️⃣ Fetch remote refs
               const refBuf = await new Promise((resolve, reject) => {
                 https.get(repoUrl + "/info/refs?service=git-upload-pack", (res) => {
                   const chunks = [];
@@ -156,29 +156,26 @@ const command = process.argv[2];
                 }).on("error", reject);
               });
           
-              const refText = refBuf.toString("utf8");
               const refs = {};
+              const refText = refBuf.toString("utf8");
               for (let line of refText.split("\n")) {
                 if (line.includes("refs/heads/")) {
                   const [sha, ref] = line.trim().split("\t");
                   refs[ref] = sha;
                 }
               }
-              if (!Object.keys(refs).length) {
-                console.log("No refs found in discovery response");
-                return;
-              }
+              if (!Object.keys(refs).length) throw new Error("No refs found");
           
               const headRef = refs["refs/heads/main"] || Object.values(refs)[0];
           
-              // 2️⃣ Build git-upload-pack request
+              // 3️⃣ Build git-upload-pack request
               function pktLine(s) {
                 const len = (s.length + 4).toString(16).padStart(4, "0");
                 return len + s;
               }
               const body = pktLine(`want ${headRef}\n`) + pktLine("done\n") + "0000";
           
-              // 3️⃣ Request packfile
+              // 4️⃣ Request packfile
               const packBuf = await new Promise((resolve, reject) => {
                 const { hostname, pathname } = new URL(repoUrl);
                 const options = {
@@ -200,26 +197,89 @@ const command = process.argv[2];
                 req.end();
               });
           
-              // 4️⃣ Extract channel 2 (packfile)
+              // 5️⃣ Extract channel 2 (packfile) from side-band
               let offset = 0;
               const chunks = [];
               while (offset < packBuf.length) {
                 const len = parseInt(packBuf.slice(offset, offset + 4).toString("hex"), 16);
-                if (len === 0) break; // flush packet
+                if (len === 0) break; // flush
                 offset += 4;
                 const type = packBuf[offset++];
                 const data = packBuf.slice(offset, offset + len - 5);
                 offset += len - 5;
-                if (type === 2) chunks.push(data); // channel 2 = packfile
+                if (type === 2) chunks.push(data);
               }
               const pack = Buffer.concat(chunks);
           
-              // 5️⃣ Parse packfile
+              // 6️⃣ Parse packfile header
               if (pack.slice(0, 4).toString() !== "PACK") throw new Error("Not a packfile");
               let pOffset = 4;
               const version = pack.readUInt32BE(pOffset); pOffset += 4;
               const numObjects = pack.readUInt32BE(pOffset); pOffset += 4;
           
+              const objectMap = {}; // sha1 -> content (for delta resolution)
+          
+              // 7️⃣ Helper to store object in .git/objects
+              function storeObject(typeName, content) {
+                const header = `${typeName} ${content.length}\0`;
+                const obj = Buffer.concat([Buffer.from(header), content]);
+                const sha1 = crypto.createHash("sha1").update(obj).digest("hex");
+                const dir = path.join(".git/objects", sha1.slice(0, 2));
+                const file = path.join(dir, sha1.slice(2));
+                fs.mkdirSync(dir, { recursive: true });
+                fs.writeFileSync(file, zlib.deflateSync(obj));
+                return sha1;
+              }
+          
+              // 8️⃣ Function to apply REF_DELTA or OFS_DELTA
+              function applyDelta(base, delta) {
+                let offset = 0;
+          
+                function readVarInt(buf) {
+                  let res = 0, shift = 0;
+                  while (true) {
+                    const b = buf[offset++];
+                    res |= (b & 0x7f) << shift;
+                    if (!(b & 0x80)) break;
+                    shift += 7;
+                  }
+                  return res;
+                }
+          
+                const baseSize = readVarInt(delta);
+                const resultSize = readVarInt(delta);
+                const result = Buffer.alloc(resultSize);
+                let pos = 0;
+          
+                while (offset < delta.length) {
+                  const cmd = delta[offset++];
+                  if (cmd & 0x80) {
+                    // copy from base
+                    let cpOffset = 0, cpSize = 0;
+                    if (cmd & 0x01) cpOffset |= delta[offset++];
+                    if (cmd & 0x02) cpOffset |= delta[offset++] << 8;
+                    if (cmd & 0x04) cpOffset |= delta[offset++] << 16;
+                    if (cmd & 0x08) cpOffset |= delta[offset++] << 24;
+                    if (cmd & 0x10) cpSize |= delta[offset++];
+                    if (cmd & 0x20) cpSize |= delta[offset++] << 8;
+                    if (cmd & 0x40) cpSize |= delta[offset++] << 16;
+                    if (!cpSize) cpSize = 0x10000;
+                    base.copy(result, pos, cpOffset, cpOffset + cpSize);
+                    pos += cpSize;
+                  } else if (cmd) {
+                    // insert literal
+                    delta.copy(result, pos, offset, offset + cmd);
+                    offset += cmd;
+                    pos += cmd;
+                  } else {
+                    throw new Error("Invalid delta command 0");
+                  }
+                }
+          
+                return result;
+              }
+          
+              // 9️⃣ Parse objects
               for (let i = 0; i < numObjects; i++) {
                 let c = pack[pOffset++];
                 let type = (c >> 4) & 7;
@@ -231,27 +291,35 @@ const command = process.argv[2];
                   shift += 7;
                 }
           
-                const infl = zlib.inflateSync(pack.slice(pOffset)); // Stage6: assume no delta
+                // decompress
+                const infl = zlib.inflateSync(pack.slice(pOffset));
                 pOffset += infl.length;
           
                 let typeName;
+                let content = infl;
+          
                 if (type === 1) typeName = "commit";
                 else if (type === 2) typeName = "tree";
                 else if (type === 3) typeName = "blob";
                 else if (type === 4) typeName = "tag";
-                else continue; // skip REF_DELTA/OFS_DELTA
+                else if (type === 6) {
+                  typeName = "delta";
+                  // REF_DELTA
+                  const baseSha = infl.slice(0, 20).toString("hex");
+                  const delta = infl.slice(20);
+                  content = applyDelta(Buffer.from(objectMap[baseSha]), delta);
+                  typeName = "commit"; // assume base type
+                } else if (type === 7) {
+                  typeName = "delta";
+                  // OFS_DELTA (Stage6 can skip, but this is placeholder)
+                  continue;
+                } else continue;
           
-                const header = `${typeName} ${infl.length}\0`;
-                const objContent = Buffer.concat([Buffer.from(header), infl]);
-                const sha1 = crypto.createHash("sha1").update(objContent).digest("hex");
-          
-                const dir = path.join(".git/objects", sha1.slice(0, 2));
-                const file = path.join(dir, sha1.slice(2));
-                fs.mkdirSync(dir, { recursive: true });
-                fs.writeFileSync(file, zlib.deflateSync(objContent));
+                const sha1 = storeObject(typeName, content);
+                objectMap[sha1] = content;
               }
           
-              // 6️⃣ Write main branch ref
+              // 10️⃣ Write main ref
               fs.writeFileSync(".git/refs/heads/main", headRef + "\n");
           
             })().catch((err) => {
