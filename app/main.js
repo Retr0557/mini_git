@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const zlib=require("zlib");
-let https=require("https");
+const https=require("https");
 
 
 console.error("Logs from your program will appear here!");
@@ -269,7 +269,6 @@ async function clone(repoUrl, destPath) {
 
 // Add these new functions
 
-const https = require("https"); // Node.js built-in module
 
 async function fetchRefs(repoUrl) {
     const url = `${repoUrl}/info/refs?service=git-upload-pack`;
