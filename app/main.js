@@ -281,6 +281,12 @@ async function fetchRefs(repoUrl) {
                 
                 for (let line of lines) {
                     const parts = line.split(" ");
+                    
+                    // Add this check to ensure parts[1] exists
+                    if (parts.length < 2) {
+                        continue; 
+                    }
+                    
                     const hash = parts[0].substring(4);
                     const ref = parts[1];
                     refs.set(ref, hash);
@@ -296,10 +302,11 @@ async function fetchRefs(repoUrl) {
                 if (!head) {
                     if (refs.has('refs/heads/main')) {
                         head = 'refs/heads/main';
+                    } else if (refs.has('refs/heads/master')) {
+                         head = 'refs/heads/master';
                     }
                 }
-
-                // Get the commit hash for the determined HEAD reference
+                
                 const headCommit = refs.get(`refs/heads/${head}`);
 
                 if (!headCommit) {
