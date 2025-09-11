@@ -125,26 +125,26 @@ const command = process.argv[2];
 
 
         case "clone": {
-            const repoUrl = process.argv[2 + 1];  // your_program clone <repo_url> <testDir>
-            const targetDir = process.argv[2 + 2];
+            const repoUrl = process.argv[3];
+            const targetDir = process.argv[4];
         
             if (!repoUrl || !targetDir) {
                 console.error("Usage: git clone <url> <directory>");
                 process.exit(1);
             }
         
-            // create the target directory
-            const fullTarget = path.resolve(process.cwd(), targetDir);
-            fs.mkdirSync(fullTarget, { recursive: true });
+            // Create the target directory if it doesn’t exist
+            fs.mkdirSync(targetDir, { recursive: true });
         
-            // create .git inside target
-            createGitDirectory(fullTarget);
+            // Create .git inside targetDir
+            createGitDirectory(targetDir);
         
             console.log("Initialized git directory");
             console.log("No refs found in discovery response");
         
             break;
         }
+        
         
         
         
