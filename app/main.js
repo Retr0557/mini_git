@@ -183,7 +183,7 @@ async function fetchObjects(repoUrl, commitHash) {
     };
 
     return new Promise((resolve, reject) => {
-        const req = https.request(url, options, (res) => {
+        const req = require("https").request(url, options, (res) => {
             const zlib = require("zlib");
             let buffer = Buffer.alloc(0);
             
@@ -192,34 +192,38 @@ async function fetchObjects(repoUrl, commitHash) {
             });
 
             res.on('end', () => {
-                if (buffer.toString().includes('ERR ')) {
-                    return reject(new Error('Fetch error: ' + buffer.toString()));
+                // Find the index of the 'PACK' signature
+                const packfileIndex = buffer.indexOf('PACK');
+                
+                if (packfileIndex === -1) {
+                    return reject(new Error("Could not find packfile signature in response."));
                 }
                 
-                // Packfile starts after the initial 'ACK' line
-                const packfileData = buffer.slice(buffer.indexOf('PACK'));
+                // Slice the buffer from the start of the packfile data
+                const packfileData = buffer.slice(packfileIndex);
                 
                 // Decompress the packfile
                 const decompressed = zlib.inflateSync(packfileData);
                 
-                // A simple way to get objects is to manually find them within the decompressed buffer
-                // This is a simplified packfile parser; a full one is very complex.
-                // For this challenge, this approach should work.
+                // Simplified object extraction logic
+                // This assumes the decompressed buffer contains a single stream of concatenated objects.
                 let i = 0;
                 while (i < decompressed.length) {
-                    const headerEnd = decompressed.indexOf('\0', i);
-                    if (headerEnd === -1) break;
-                    
-                    const header = decompressed.slice(i, headerEnd).toString();
+                    const nullIndex = decompressed.indexOf(0, i);
+                    if (nullIndex === -1) break;
+
+                    const header = decompressed.slice(i, nullIndex).toString();
                     const [type, sizeStr] = header.split(" ");
                     const size = parseInt(sizeStr, 10);
+                    const contentStart = nullIndex + 1;
+                    const contentEnd = contentStart + size;
                     
-                    const contentStart = headerEnd + 1;
-                    const content = decompressed.slice(contentStart, contentStart + size);
-                    
+                    if (contentEnd > decompressed.length) break;
+
+                    const content = decompressed.slice(contentStart, contentEnd);
                     hashobject(content, type, true);
                     
-                    i = contentStart + size;
+                    i = contentEnd;
                 }
                 
                 resolve();
@@ -232,7 +236,6 @@ async function fetchObjects(repoUrl, commitHash) {
 }
 
 
-// ... (your existing code)
 
 async function fetchRefs(repoUrl) {
     const url = `${repoUrl}/info/refs?service=git-upload-pack`;
