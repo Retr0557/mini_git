@@ -2,6 +2,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const zlib=require("zlib");
+const https = require("https");
+const url = require("url");
 
 
 console.error("Logs from your program will appear here!");
@@ -127,23 +129,13 @@ const command = process.argv[2];
         case "clone": {
             const repoUrl = process.argv[3];
             const targetDir = process.argv[4];
-        
-            if (!repoUrl || !targetDir) {
-                console.error("Usage: git clone <url> <directory>");
-                process.exit(1);
-            }
-        
-            // Create the target directory
-            fs.mkdirSync(targetDir, { recursive: true });
-        
-            // Create .git inside the target directory
-            createGitDirectory(targetDir);
-        
-            console.log("Initialized git directory");
-            console.log("No refs found in discovery response");
-        
+            cloneRepo(repoUrl, targetDir).catch((err) => {
+              console.error("Error:", err);
+              process.exit(1);
+            });
             break;
-        }
+          }
+        
         
         
         
@@ -155,12 +147,18 @@ const command = process.argv[2];
 }
 
 
-function createGitDirectory(baseDir) {
-    const gitDir = path.join(baseDir, ".git");
-    fs.mkdirSync(path.join(gitDir, "objects"), { recursive: true });
-    fs.mkdirSync(path.join(gitDir, "refs"), { recursive: true });
-    fs.writeFileSync(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n");
-}
+function createGitDirectory() {
+    fs.mkdirSync(path.join(process.cwd(), ".git"), { recursive: true });
+    fs.mkdirSync(path.join(process.cwd(), ".git", "objects"), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(process.cwd(), ".git", "refs"), { recursive: true });
+    fs.writeFileSync(
+      path.join(process.cwd(), ".git", "HEAD"),
+      "ref: refs/heads/main\n"
+    );
+    console.log("Initialized git directory");
+  }
 
 
 
@@ -241,4 +239,117 @@ function createGitDirectory(baseDir) {
 }
 
 
-
+function writeGitObject(objectsDir, type, data) {
+    const header = `${type} ${data.length}\0`;
+    const content = Buffer.concat([Buffer.from(header), data]);
+    const sha1 = crypto.createHash("sha1").update(content).digest("hex");
+  
+    const dir = path.join(objectsDir, sha1.slice(0, 2));
+    const file = path.join(dir, sha1.slice(2));
+    fs.mkdirSync(dir, { recursive: true });
+    const compressed = zlib.deflateSync(content);
+    fs.writeFileSync(file, compressed);
+    return sha1;
+  }
+  
+  function httpRequest(repoUrl, pathStr, method = "GET", body = null) {
+    return new Promise((resolve, reject) => {
+      const { hostname, pathname } = url.parse(repoUrl);
+      const options = { hostname, path: pathname + pathStr, method, headers: {} };
+      if (body) {
+        options.headers["Content-Type"] =
+          "application/x-git-upload-pack-request";
+        options.headers["Content-Length"] = Buffer.byteLength(body);
+      }
+      const req = https.request(options, (res) => {
+        let chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve(Buffer.concat(chunks)));
+      });
+      req.on("error", reject);
+      if (body) req.write(body);
+      req.end();
+    });
+  }
+  
+  async function fetchRefs(repoUrl) {
+    const buf = await httpRequest(repoUrl, "/info/refs?service=git-upload-pack");
+    const text = buf.toString("utf8");
+    const refs = {};
+    for (let line of text.split("\n")) {
+      if (line.includes("refs/heads/")) {
+        const [sha, ref] = line.trim().split("\t");
+        refs[ref] = sha;
+      }
+    }
+    return refs;
+  }
+  
+  async function fetchPackfile(repoUrl, wantSha) {
+    function pktLine(s) {
+      const len = (s.length + 4).toString(16).padStart(4, "0");
+      return len + s;
+    }
+    const body =
+      pktLine(
+        `want ${wantSha} multi_ack_detailed side-band-64k thin-pack ofs-delta agent=git/2.39.3\n`
+      ) +
+      pktLine("done\n") +
+      "0000";
+    return await httpRequest(repoUrl, "/git-upload-pack", "POST", body);
+  }
+  
+  function parsePackfile(buf, objectsDir) {
+    let offset = 0;
+    if (buf[0] === 1 || buf[0] === 2 || buf[0] === 3) {
+      let idx = buf.indexOf("PACK");
+      buf = buf.slice(idx);
+    }
+    const magic = buf.slice(offset, offset + 4).toString();
+    if (magic !== "PACK") throw new Error("Not a packfile");
+    offset += 4;
+    const version = buf.readUInt32BE(offset);
+    offset += 4;
+    const numObjects = buf.readUInt32BE(offset);
+    offset += 4;
+  
+    for (let i = 0; i < numObjects; i++) {
+      let c = buf[offset++];
+      let type = (c >> 4) & 7;
+      let size = c & 0xf;
+      let shift = 4;
+      while (c & 0x80) {
+        c = buf[offset++];
+        size |= (c & 0x7f) << shift;
+        shift += 7;
+      }
+      let infl = zlib.inflateSync(buf.slice(offset));
+      let consumed = infl.length;
+      offset += consumed;
+  
+      let typeName;
+      if (type === 1) typeName = "commit";
+      else if (type === 2) typeName = "tree";
+      else if (type === 3) typeName = "blob";
+      else if (type === 4) typeName = "tag";
+      else continue;
+      writeGitObject(objectsDir, typeName, infl);
+    }
+  }
+  
+  async function cloneRepo(repoUrl, targetDir) {
+    fs.mkdirSync(targetDir, { recursive: true });
+    process.chdir(targetDir);
+    createGitDirectory();
+    console.log("Initialized git directory");
+  
+    const refs = await fetchRefs(repoUrl);
+    if (Object.keys(refs).length === 0) {
+      console.log("No refs found in discovery response");
+      return;
+    }
+    const headRef = refs["refs/heads/main"] || Object.values(refs)[0];
+    const pack = await fetchPackfile(repoUrl, headRef);
+    parsePackfile(pack, path.join(targetDir, ".git/objects"));
+    console.log("Objects written!");
+  }
