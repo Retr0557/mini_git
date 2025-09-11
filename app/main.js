@@ -133,10 +133,10 @@ const command = process.argv[2];
                 process.exit(1);
             }
         
-            // Create the target directory if it doesn’t exist
+            // Create the target directory
             fs.mkdirSync(targetDir, { recursive: true });
         
-            // Create .git inside targetDir
+            // Create .git inside the target directory
             createGitDirectory(targetDir);
         
             console.log("Initialized git directory");
@@ -144,6 +144,7 @@ const command = process.argv[2];
         
             break;
         }
+        
         
         
         
