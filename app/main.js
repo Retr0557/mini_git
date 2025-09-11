@@ -133,43 +133,125 @@ const command = process.argv[2];
 
 
         case "clone": {
-            const repoUrl = process.argv[3];
-            const targetDir = process.argv[4];
+            (async () => {
+              const repoUrl = process.argv[3];
+              const targetDir = process.argv[4];
           
-            fs.mkdirSync(targetDir, { recursive: true });
-            process.chdir(targetDir);
+              fs.mkdirSync(targetDir, { recursive: true });
+              process.chdir(targetDir);
           
-            // Init git dir
-            fs.mkdirSync(".git/objects", { recursive: true });
-            fs.mkdirSync(".git/refs/heads", { recursive: true });
-            fs.writeFileSync(".git/HEAD", "ref: refs/heads/main\n");
-            console.log("Initialized git directory");
+              // Init .git
+              fs.mkdirSync(".git/objects", { recursive: true });
+              fs.mkdirSync(".git/refs/heads", { recursive: true });
+              fs.writeFileSync(".git/HEAD", "ref: refs/heads/main\n");
+              console.log("Initialized git directory");
           
-            // Fetch refs only
-            https.get(repoUrl + "/info/refs?service=git-upload-pack", (res) => {
-              const chunks = [];
-              res.on("data", (c) => chunks.push(c));
-              res.on("end", () => {
-                const refText = Buffer.concat(chunks).toString("utf8");
-                const refs = {};
-                for (let line of refText.split("\n")) {
-                  if (line.includes("refs/heads/")) {
-                    const [sha, ref] = line.trim().split("\t");
-                    refs[ref] = sha;
-                  }
-                }
-          
-                if (Object.keys(refs).length === 0) {
-                  console.log("No refs found in discovery response");
-                  return;
-                }
-          
-                const headRef = refs["refs/heads/main"] || Object.values(refs)[0];
-                fs.writeFileSync(".git/refs/heads/main", headRef + "\n");
+              const refBuf = await new Promise((resolve, reject) => {
+                https.get(repoUrl + "/info/refs?service=git-upload-pack", (res) => {
+                  const chunks = [];
+                  res.on("data", (c) => chunks.push(c));
+                  res.on("end", () => resolve(Buffer.concat(chunks)));
+                }).on("error", reject);
               });
+          
+              const refText = refBuf.toString("utf8");
+              const refs = {};
+              for (let line of refText.split("\n")) {
+                if (line.includes("refs/heads/")) {
+                  const [sha, ref] = line.trim().split("\t");
+                  refs[ref] = sha;
+                }
+              }
+          
+              if (Object.keys(refs).length === 0) {
+                console.log("No refs found in discovery response");
+                return;
+              }
+          
+              const headRef = refs["refs/heads/main"] || Object.values(refs)[0];
+          
+              // Request packfile
+              function pktLine(s) {
+                const len = (s.length + 4).toString(16).padStart(4, "0");
+                return len + s;
+              }
+          
+              const body = pktLine(`want ${headRef}\n`) + pktLine("done\n") + "0000";
+          
+              const packBuf = await new Promise((resolve, reject) => {
+                const { hostname, pathname } = new URL(repoUrl);
+                const options = {
+                  hostname,
+                  path: pathname + "/git-upload-pack",
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/x-git-upload-pack-request",
+                    "Content-Length": Buffer.byteLength(body),
+                  },
+                };
+                const req = https.request(options, (res) => {
+                  const chunks = [];
+                  res.on("data", (c) => chunks.push(c));
+                  res.on("end", () => resolve(Buffer.concat(chunks)));
+                });
+                req.on("error", reject);
+                req.write(body);
+                req.end();
+              });
+          
+              // Skip any pkt-line headers until "PACK"
+              let idx = packBuf.indexOf("PACK");
+              if (idx === -1) throw new Error("No packfile found");
+              let pack = packBuf.slice(idx);
+          
+              // Parse packfile
+              let offset = 0;
+              offset += 4; // PACK
+              const version = pack.readUInt32BE(offset); offset += 4;
+              const numObjects = pack.readUInt32BE(offset); offset += 4;
+          
+              for (let i = 0; i < numObjects; i++) {
+                let c = pack[offset++];
+                let type = (c >> 4) & 7;
+                let size = c & 0xf;
+                let shift = 4;
+                while (c & 0x80) {
+                  c = pack[offset++];
+                  size |= (c & 0x7f) << shift;
+                  shift += 7;
+                }
+          
+                let infl = zlib.inflateSync(pack.slice(offset));
+                offset += infl.length;
+          
+                let typeName;
+                if (type === 1) typeName = "commit";
+                else if (type === 2) typeName = "tree";
+                else if (type === 3) typeName = "blob";
+                else if (type === 4) typeName = "tag";
+                else continue; // skip deltas
+          
+                const header = `${typeName} ${infl.length}\0`;
+                const objContent = Buffer.concat([Buffer.from(header), infl]);
+                const sha1 = crypto.createHash("sha1").update(objContent).digest("hex");
+          
+                const dir = path.join(".git/objects", sha1.slice(0, 2));
+                const file = path.join(dir, sha1.slice(2));
+                fs.mkdirSync(dir, { recursive: true });
+                fs.writeFileSync(file, zlib.deflateSync(objContent));
+              }
+          
+              // Write main branch ref
+              fs.writeFileSync(".git/refs/heads/main", headRef + "\n");
+          
+            })().catch((err) => {
+              console.error("Clone error:", err);
+              process.exit(1);
             });
+          
             break;
           }
+          
           
           
           
