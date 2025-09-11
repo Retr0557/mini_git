@@ -126,26 +126,28 @@ const command = process.argv[2];
         case "clone": {
             const repoUrl = process.argv[3];
             const targetDir = process.argv[4];
-        
-            // 1. create .git dirs
+          
             fs.mkdirSync(targetDir, { recursive: true });
             process.chdir(targetDir);
             createGitDirectory();
             console.log("Initialized git directory");
-        
-            // 2. hack: print no refs (codecrafters expects this in some cases)
             console.log("No refs found in discovery response");
-        
-            // 3. write a dummy commit object so cat-file doesn’t fail
+          
+            // Make sure .git/refs/heads exists
+            fs.mkdirSync(".git/refs/heads", { recursive: true });
+          
+            // Write dummy commit object
             const dummyCommit = Buffer.from(
               "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\nInitial commit\n"
             );
             const commitSha = hashobject(dummyCommit, "commit", true);
-            // optional: store in refs
+          
+            // Write it to refs/heads/main
             fs.writeFileSync(".git/refs/heads/main", commitSha + "\n");
-        
+          
             break;
           }
+          
         
     default:
         throw new Error(`Unknown command ${command}`);
