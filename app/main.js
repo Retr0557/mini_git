@@ -270,6 +270,7 @@ async function clone(repoUrl, destPath) {
 // Add these new functions
 
 
+// Add these new functions
 async function fetchRefs(repoUrl) {
     const url = `${repoUrl}/info/refs?service=git-upload-pack`;
     return new Promise((resolve, reject) => {
@@ -283,13 +284,21 @@ async function fetchRefs(repoUrl) {
                 
                 for (let line of lines) {
                     const parts = line.split(" ");
+                    // Handle symbolic HEAD reference
+                    if (parts.length > 1 && parts[1].startsWith('HEAD')) {
+                        const targetRef = parts[2] || parts[1];
+                        head = targetRef.replace('refs/heads/', '').trim();
+                    }
                     const hash = parts[0].substring(4);
                     const ref = parts[1];
                     refs.set(ref, hash);
-                    if (ref === "HEAD") {
-                        head = hash;
-                    }
+                    
                 }
+                // Check if a direct hash for HEAD exists, otherwise use a default
+                if (!head && refs.has('HEAD')) {
+                    head = 'refs/heads/main';
+                }
+                
                 resolve({ head, refs });
             });
         }).on("error", reject);
