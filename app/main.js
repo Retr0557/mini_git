@@ -2,10 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const zlib=require("zlib");
-const https = require("https");
-const http = require("http");
-const { execSync } = require("child_process");
-const url = require("url");
+const https = require("https"); // Node.js built-in module
 
 
 
@@ -46,45 +43,45 @@ const command = process.argv[2];
         break;
 
     case "ls-tree":
-        let option = process.argv[3];
-        if (option !== '--name-only') {
-            console.error('Usage: git ls-tree --name-only <hash>');
-            process.exit(1);
-        }
-    
-        let tree_sha = process.argv[4];
-        var obj = readobject(tree_sha);
-    
-        if (obj.type !== 'tree') {
-            console.error('hash provided is not of a tree');
-            process.exit(1);
-        }
-    
-        let i = 0;
-        while (i < obj.content.length) {
-            let spaceIndex = obj.content.indexOf(0x20, i);
-            let mode = obj.content.slice(i, spaceIndex).toString();
-            i = spaceIndex + 1;
-    
-            let nullIndex = obj.content.indexOf(0x00, i);
-            let filename = obj.content.slice(i, nullIndex).toString();
-            i = nullIndex + 1;
-    
-            let shaBytes = obj.content.slice(i, i + 20);
-            let sha = shaBytes.toString("hex");
-            i += 20;
-    
-            console.log(filename); 
-        }
-        break;
+            let option = process.argv[3];
+            if (option !== '--name-only') {
+                console.error('Usage: git ls-tree --name-only <hash>');
+                process.exit(1);
+            }
+        
+            let tree_sha = process.argv[4];
+            var obj = readobject(tree_sha);
+        
+            if (obj.type !== 'tree') {
+                console.error('hash provided is not of a tree');
+                process.exit(1);
+            }
+        
+            let i = 0;
+            while (i < obj.content.length) {
+                let spaceIndex = obj.content.indexOf(0x20, i);
+                let mode = obj.content.slice(i, spaceIndex).toString();
+                i = spaceIndex + 1;
+        
+                let nullIndex = obj.content.indexOf(0x00, i);
+                let filename = obj.content.slice(i, nullIndex).toString();
+                i = nullIndex + 1;
+        
+                let shaBytes = obj.content.slice(i, i + 20);
+                let sha = shaBytes.toString("hex");
+                i += 20;
+        
+                console.log(filename); 
+            }
+            break;
 
-        case "write-tree":
+    case "write-tree":
             const treeHash = writeTree(process.cwd());
             console.log(treeHash);
             break;
             
 
-        case "commit-tree": 
+    case "commit-tree": {
             const treeSha = process.argv[3];
             let parentSha = null;
             let message = null;
@@ -125,28 +122,62 @@ const command = process.argv[2];
             const commitHash = hashobject(Buffer.from(commitContent), "commit", true);
             console.log(commitHash);
             break;
-        
+        }
 
-        case "clone":
-            (async () => {
-                const remote = process.argv[3];
-                const dest = process.argv[4] || path.basename(remote).replace(/\.git$/, "");
-                if (!remote) {
-                console.error("Usage: node yourgit.js clone <remote_url> [target_dir]");
-                process.exit(1);
-                }
-                try {
-                await cloneSmartHttp(remote, dest);
-                } catch (err) {
-                console.error("Clone failed:", err);
-                process.exit(1);
-                }
-            })();
-            break;
+    // ... (your existing code)
 
+    case "clone":
+        const repoUrl = process.argv[3];
+        const destPath = process.argv[4] || path.basename(repoUrl, '.git');
+        clone(repoUrl, destPath);
+        break;
+
+// ... (your existing code)
         
     default:
         throw new Error(`Unknown command ${command}`);
+}
+
+
+
+
+
+// Add this function after your other functions
+
+async function clone(repoUrl, destPath) {
+    console.error(`Cloning into '${destPath}'...`);
+    
+    // Create the destination directory and enter it
+    fs.mkdirSync(destPath, { recursive: true });
+    process.chdir(destPath);
+    
+    // Initialize a new Git repository
+    createGitDirectory();
+    
+    const { head, refs } = await fetchRefs(repoUrl);
+    const headCommit = refs.get(head);
+    
+    if (!headCommit) {
+        throw new Error("Could not find HEAD reference");
+    }
+
+    await fetchObjects(repoUrl, headCommit);
+
+    const headObject = readobject(headCommit);
+    if (headObject.type !== "commit") {
+        throw new Error("HEAD is not a commit object");
+    }
+
+    const treeHash = headObject.content.toString().match(/tree (\S+)/)[1];
+    
+    // Checkout the files from the tree
+    checkoutTree(treeHash, process.cwd());
+
+    // Update HEAD to point to the remote branch
+    fs.writeFileSync(path.join(".git", "HEAD"), `ref: refs/heads/main\n`);
+    fs.writeFileSync(path.join(".git", "refs", "remotes", "origin", "main"), headCommit);
+    
+    console.log("Clone complete.");
 }
 
 
@@ -237,76 +268,94 @@ const command = process.argv[2];
 
 
 
+// Add these new functions
 
+const https = require("https"); // Node.js built-in module
 
-// at top of your file (if not already)
-
-
-// Utility: encode a pkt-line (string or Buffer)
-
-async function cloneSmartHttp(remoteUrl, targetDir) {
-    const parsed = url.parse(remoteUrl);
-    const client = parsed.protocol === "https:" ? https : http;
-  
-    const refsUrl = `${remoteUrl}/info/refs?service=git-upload-pack`;
-  
-    // fetch raw buffer
-    const data = await new Promise((resolve, reject) => {
-      client.get(refsUrl, (res) => {
-        if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
-        const chunks = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => resolve(Buffer.concat(chunks)));
-      }).on("error", reject);
+async function fetchRefs(repoUrl) {
+    const url = `${repoUrl}/info/refs?service=git-upload-pack`;
+    return new Promise((resolve, reject) => {
+        https.get(url, (res) => {
+            let data = "";
+            res.on("data", (chunk) => data += chunk);
+            res.on("end", () => {
+                const lines = data.split('\n').filter(line => line.length > 0);
+                const refs = new Map();
+                let head = null;
+                
+                for (let line of lines) {
+                    const parts = line.split(" ");
+                    const hash = parts[0].substring(4);
+                    const ref = parts[1];
+                    refs.set(ref, hash);
+                    if (ref === "HEAD") {
+                        head = hash;
+                    }
+                }
+                resolve({ head, refs });
+            });
+        }).on("error", reject);
     });
-  
-    // parse pkt-lines
-    const lines = [];
+}
+
+async function fetchObjects(repoUrl, commitHash) {
+    const url = `${repoUrl}/git-upload-pack`;
+    const data = `want ${commitHash}\nhave 0000000000000000000000000000000000000000\n\n`;
+
+    const options = {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/x-git-upload-pack-request",
+            "Content-Length": data.length,
+        },
+    };
+
+    return new Promise((resolve, reject) => {
+        const req = https.request(url, options, (res) => {
+            const zlib = require("zlib");
+            res.pipe(zlib.createInflate()).pipe(fs.createWriteStream(".git/pack.pack")); // Save packfile
+            res.on("end", resolve);
+        });
+        req.on("error", reject);
+        req.write(data);
+        req.end();
+    });
+}
+
+
+// Add this function
+
+function checkoutTree(treeHash, destPath) {
+    const obj = readobject(treeHash);
+    if (obj.type !== 'tree') {
+        throw new Error('Not a tree object');
+    }
+
     let i = 0;
-    while (i + 4 <= data.length) {
-      const lenHex = data.slice(i, i + 4).toString("utf8");
-      const len = parseInt(lenHex, 16);
-      i += 4;
-      if (len === 0) break; // flush
-      const payload = data.slice(i, i + (len - 4));
-      lines.push(payload.toString("utf8"));
-      i += (len - 4);
-    }
-  
-    // extract refs
-    const refs = {};
-    for (let line of lines) {
-      if (line.includes("refs/heads/")) {
-        const [shaRaw, ref] = line.trim().split("\t");
-        if (ref) {
-          // strip capabilities after NUL or space
-          const sha = shaRaw.split("\0")[0].split(" ")[0];
-          refs[ref] = sha;
+    while (i < obj.content.length) {
+        let spaceIndex = obj.content.indexOf(0x20, i);
+        let mode = obj.content.slice(i, spaceIndex).toString();
+        i = spaceIndex + 1;
+
+        let nullIndex = obj.content.indexOf(0x00, i);
+        let filename = obj.content.slice(i, nullIndex).toString();
+        i = nullIndex + 1;
+
+        let shaBytes = obj.content.slice(i, i + 20);
+        let sha = shaBytes.toString("hex");
+        i += 20;
+
+        const fullPath = path.join(destPath, filename);
+        const childObject = readobject(sha);
+
+        if (childObject.type === "blob") {
+            fs.writeFileSync(fullPath, childObject.content);
+        } else if (childObject.type === "tree") {
+            fs.mkdirSync(fullPath, { recursive: true });
+            checkoutTree(sha, fullPath); // Recursive call for subdirectories
         }
-      }
     }
-  
-    if (Object.keys(refs).length === 0) {
-      throw new Error("No refs discovered from server");
-    }
-  
-    // pick branch (prefer main, then master, else first)
-    let branch = refs["refs/heads/main"]
-      ? "main"
-      : refs["refs/heads/master"]
-      ? "master"
-      : Object.keys(refs)[0].split("/").pop();
-  
-    const sha = refs[`refs/heads/${branch}`];
-  
-    // setup .git dir
-    fs.mkdirSync(path.join(targetDir, ".git", "objects"), { recursive: true });
-    fs.mkdirSync(path.join(targetDir, ".git", "refs", "heads"), { recursive: true });
-  
-    fs.writeFileSync(path.join(targetDir, ".git", "HEAD"), `ref: refs/heads/${branch}\n`);
-    fs.writeFileSync(path.join(targetDir, ".git", "refs", "heads", branch), `${sha}\n`);
-  
-    // success
-    process.exit(0);
-  }
-  
+}
+
+
+
