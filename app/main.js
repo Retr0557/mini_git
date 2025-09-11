@@ -268,9 +268,6 @@ async function clone(repoUrl, destPath) {
 
 
 // Add these new functions
-
-
-// Add these new functions
 async function fetchRefs(repoUrl) {
     const url = `${repoUrl}/info/refs?service=git-upload-pack`;
     return new Promise((resolve, reject) => {
@@ -284,22 +281,32 @@ async function fetchRefs(repoUrl) {
                 
                 for (let line of lines) {
                     const parts = line.split(" ");
-                    // Handle symbolic HEAD reference
-                    if (parts.length > 1 && parts[1].startsWith('HEAD')) {
-                        const targetRef = parts[2] || parts[1];
-                        head = targetRef.replace('refs/heads/', '').trim();
-                    }
                     const hash = parts[0].substring(4);
                     const ref = parts[1];
                     refs.set(ref, hash);
                     
-                }
-                // Check if a direct hash for HEAD exists, otherwise use a default
-                if (!head && refs.has('HEAD')) {
-                    head = 'refs/heads/main';
+                    // Handle symbolic HEAD reference
+                    if (ref.startsWith('HEAD:')) {
+                        const targetRef = ref.split(':')[1];
+                        head = targetRef.replace('refs/heads/', '').trim();
+                    }
                 }
                 
-                resolve({ head, refs });
+                // If no symbolic HEAD was found, use the common 'main' branch as a fallback
+                if (!head) {
+                    if (refs.has('refs/heads/main')) {
+                        head = 'refs/heads/main';
+                    }
+                }
+
+                // Get the commit hash for the determined HEAD reference
+                const headCommit = refs.get(`refs/heads/${head}`);
+
+                if (!headCommit) {
+                    return reject(new Error("Could not find HEAD reference"));
+                }
+                
+                resolve({ headCommit, refs });
             });
         }).on("error", reject);
     });
