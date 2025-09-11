@@ -140,12 +140,12 @@ const command = process.argv[2];
               fs.mkdirSync(targetDir, { recursive: true });
               process.chdir(targetDir);
           
-              // Init .git
               fs.mkdirSync(".git/objects", { recursive: true });
               fs.mkdirSync(".git/refs/heads", { recursive: true });
               fs.writeFileSync(".git/HEAD", "ref: refs/heads/main\n");
               console.log("Initialized git directory");
           
+              // 1️⃣ Fetch refs
               const refBuf = await new Promise((resolve, reject) => {
                 https.get(repoUrl + "/info/refs?service=git-upload-pack", (res) => {
                   const chunks = [];
@@ -162,7 +162,6 @@ const command = process.argv[2];
                   refs[ref] = sha;
                 }
               }
-          
               if (Object.keys(refs).length === 0) {
                 console.log("No refs found in discovery response");
                 return;
@@ -170,14 +169,14 @@ const command = process.argv[2];
           
               const headRef = refs["refs/heads/main"] || Object.values(refs)[0];
           
-              // Request packfile
+              // 2️⃣ Build git-upload-pack request
               function pktLine(s) {
                 const len = (s.length + 4).toString(16).padStart(4, "0");
                 return len + s;
               }
-          
               const body = pktLine(`want ${headRef}\n`) + pktLine("done\n") + "0000";
           
+              // 3️⃣ Request packfile
               const packBuf = await new Promise((resolve, reject) => {
                 const { hostname, pathname } = new URL(repoUrl);
                 const options = {
@@ -199,30 +198,39 @@ const command = process.argv[2];
                 req.end();
               });
           
-              // Skip any pkt-line headers until "PACK"
-              let idx = packBuf.indexOf("PACK");
-              if (idx === -1) throw new Error("No packfile found");
-              let pack = packBuf.slice(idx);
-          
-              // Parse packfile
+              // 4️⃣ Extract channel 2 (packfile) from side-band
               let offset = 0;
-              offset += 4; // PACK
-              const version = pack.readUInt32BE(offset); offset += 4;
-              const numObjects = pack.readUInt32BE(offset); offset += 4;
+              const chunks = [];
+              while (offset < packBuf.length) {
+                const len = parseInt(packBuf.slice(offset, offset + 4).toString("hex"), 16);
+                if (len === 0) break; // flush packet
+                offset += 4;
+                const type = packBuf[offset++];
+                const data = packBuf.slice(offset, offset + len - 5);
+                offset += len - 5;
+                if (type === 2) chunks.push(data); // channel 2 = packfile
+              }
+              const pack = Buffer.concat(chunks);
+          
+              // 5️⃣ Parse packfile
+              if (pack.slice(0, 4).toString() !== "PACK") throw new Error("Not a packfile");
+              let pOffset = 4;
+              const version = pack.readUInt32BE(pOffset); pOffset += 4;
+              const numObjects = pack.readUInt32BE(pOffset); pOffset += 4;
           
               for (let i = 0; i < numObjects; i++) {
-                let c = pack[offset++];
+                let c = pack[pOffset++];
                 let type = (c >> 4) & 7;
                 let size = c & 0xf;
                 let shift = 4;
                 while (c & 0x80) {
-                  c = pack[offset++];
+                  c = pack[pOffset++];
                   size |= (c & 0x7f) << shift;
                   shift += 7;
                 }
           
-                let infl = zlib.inflateSync(pack.slice(offset));
-                offset += infl.length;
+                const infl = zlib.inflateSync(pack.slice(pOffset)); // Stage6 minimal: assume no deltas
+                pOffset += infl.length;
           
                 let typeName;
                 if (type === 1) typeName = "commit";
@@ -241,9 +249,8 @@ const command = process.argv[2];
                 fs.writeFileSync(file, zlib.deflateSync(objContent));
               }
           
-              // Write main branch ref
+              // 6️⃣ Write main ref
               fs.writeFileSync(".git/refs/heads/main", headRef + "\n");
-          
             })().catch((err) => {
               console.error("Clone error:", err);
               process.exit(1);
@@ -251,6 +258,7 @@ const command = process.argv[2];
           
             break;
           }
+          
           
           
           
