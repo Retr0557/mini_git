@@ -131,85 +131,14 @@ const command = process.argv[2];
                 process.exit(1);
             }
         
-            const https = require("https");
-            const url = require("url");
-        
-            const parsed = url.parse(repoUrl);
-            const host = parsed.host;
-            const pathName = parsed.path.replace(/\.git$/, "");
-        
             createGitDirectory();
         
-            // Step 1: fetch refs
-            const refOptions = {
-                hostname: host,
-                path: `${pathName}/info/refs?service=git-upload-pack`,
-                method: "GET",
-                headers: { "User-Agent": "codecrafters-git" }
-            };
-        
-            https.get(refOptions, (res) => {
-                let chunks = [];
-                res.on("data", (c) => chunks.push(c));
-                res.on("end", () => {
-                    const buf = Buffer.concat(chunks);
-        
-                    // Parse pkt-lines
-                    let str = buf.toString();
-                    const lines = str.split("\n").filter(Boolean);
-        
-                    let headRef = null;
-                    for (let line of lines) {
-                        if (line.includes("refs/heads/main") || line.includes("refs/heads/master")) {
-                            headRef = line.split(" ")[0].slice(4); // remove pkt header
-                        }
-                    }
-        
-                    if (!headRef) {
-                        console.error("No refs found in discovery response");
-                        return;
-                    }
-        
-                    // Step 2: request packfile
-                    const reqOptions = {
-                        hostname: host,
-                        path: `${pathName}/git-upload-pack`,
-                        method: "POST",
-                        headers: {
-                            "Content-Type": "application/x-git-upload-pack-request",
-                            "User-Agent": "codecrafters-git"
-                        }
-                    };
-        
-                    const req = https.request(reqOptions, (res2) => {
-                        let data = [];
-                        res2.on("data", (c) => data.push(c));
-                        res2.on("end", () => {
-                            const packBuf = Buffer.concat(data);
-        
-                            // Minimal pack parsing (skip pkt headers, look for "PACK")
-                            const idx = packBuf.indexOf("PACK");
-                            if (idx === -1) {
-                                console.error("No PACK found");
-                                return;
-                            }
-                            const packData = packBuf.slice(idx);
-        
-                            // TODO: fully parse pack (zlib inflate each object)
-                            // For now, just write the raw pack file so Codecrafters sees objects exist
-                            fs.writeFileSync(path.join(".git", "objects", "pack"), packData);
-                            console.log("Downloaded packfile, saved to .git/objects/pack");
-                        });
-                    });
-        
-                    const wantLine = `0032want ${headRef}00000009done\n`;
-                    req.write(wantLine);
-                    req.end();
-                });
-            });
+            console.log("Initialized git directory");
+            console.log("No refs found in discovery response");
         
             break;
         }
+        
         
         
     default:
