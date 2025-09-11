@@ -151,7 +151,6 @@ const command = process.argv[2];
     fs.mkdirSync(path.join(process.cwd(), ".git", "objects"), { recursive: true });
     fs.mkdirSync(path.join(process.cwd(), ".git", "refs"), { recursive: true });
     fs.writeFileSync(path.join(process.cwd(), ".git", "HEAD"), "ref: refs/heads/main\n");
-   console.log("Initialized git directory");
  }
 
 
