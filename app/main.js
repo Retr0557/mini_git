@@ -238,6 +238,8 @@ function createGitDirectory() {
     return treeHash;
 }
 
+//here
+
 
 function writeGitObject(objectsDir, type, data) {
     const header = `${type} ${data.length}\0`;
